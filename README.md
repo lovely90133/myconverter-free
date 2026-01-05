@@ -18,9 +18,6 @@ A free, open-source batch file converter built with Electron. Convert videos, au
 - **Hardware Acceleration** - Supports NVIDIA NVENC, AMD AMF, and Intel QSV for faster encoding
 - **Modern UI** - Clean, responsive interface with dark mode
 
-## 🖼️ Screenshots
-
-*Coming soon*
 
 ## 🚀 Getting Started
 
@@ -33,7 +30,7 @@ A free, open-source batch file converter built with Electron. Convert videos, au
 
 1. Clone the repository:
    ```bash
-   git clone https://github.com/YOUR_USERNAME/myconverter-free.git
+   git clone https://github.com/myworks07/myconverter-free.git
    cd myconverter-free
    ```
 
