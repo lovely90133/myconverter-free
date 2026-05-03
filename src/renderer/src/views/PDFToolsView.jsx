@@ -60,6 +60,8 @@ export function PDFToolsView() {
     const [currentFileIndex, setCurrentFileIndex] = useState(0)
     const [currentBatchId, setCurrentBatchId] = useState(null)
     const [result, setResult] = useState(null)
+    const [batchStatus, setBatchStatus] = useState(null)
+    const [batchStats, setBatchStats] = useState({ completed: 0, error: 0, cancelled: 0, total: 0 })
 
     // DND Sensors
     const sensors = useSensors(
@@ -148,8 +150,6 @@ export function PDFToolsView() {
         if (currentBatchId) {
             await window.electron.job.cancelBatch(currentBatchId)
         }
-        setProcessing(false)
-        setShowProgress(false)
     }
 
     const handleCloseProgress = () => {
@@ -158,6 +158,8 @@ export function PDFToolsView() {
         setProgressStats({ elapsed: '00:00:00', remaining: '--:--:--' })
         setCurrentFileIndex(0)
         setCurrentBatchId(null)
+        setBatchStatus(null)
+        setBatchStats({ completed: 0, error: 0, cancelled: 0, total: 0 })
     }
 
     const handleCompressPdfs = async () => {
@@ -169,6 +171,8 @@ export function PDFToolsView() {
         setProgressStats({ elapsed: '00:00:00', remaining: '--:--:--' })
         setCurrentFileIndex(1)
         setResult(null)
+        setBatchStatus(null)
+        setBatchStats({ completed: 0, error: 0, cancelled: 0, total: 0 })
 
         const items = pdfFiles
             .filter(f => f.status !== 'done')
@@ -189,8 +193,10 @@ export function PDFToolsView() {
                 : f
         ))
 
+        let batchResult = null
+
         try {
-            const result = await window.electron.job.startBatch({
+            batchResult = await window.electron.job.startBatch({
                 items,
                 settings: {
                     type: 'pdf-compress',
@@ -199,23 +205,38 @@ export function PDFToolsView() {
                 }
             })
 
-            if (result.success) {
-                if (result.status === 'cancelled') {
-                    setPdfFiles(prev => prev.map(f => 
-                        f.status === 'processing' ? { ...f, status: 'pending' } : f
-                    ))
+            if (batchResult.success) {
+                setBatchStatus(batchResult.status)
+                setBatchStats({
+                    completed: batchResult.completedCount || 0,
+                    error: batchResult.errorCount || 0,
+                    cancelled: batchResult.cancelledCount || 0,
+                    total: batchResult.totalCount || items.length
+                })
+
+                if (batchResult.status === 'completed') {
+                    if (batchResult.errorCount > 0) {
+                        setResult({ 
+                            success: false, 
+                            error: `Completed with ${batchResult.errorCount} error(s). ${batchResult.completedCount} succeeded.` 
+                        })
+                    } else {
+                        setResult({ success: true })
+                    }
+                } else if (batchResult.status === 'cancelled') {
+                    setResult({ 
+                        success: false, 
+                        error: `Operation cancelled. ${batchResult.completedCount || 0} completed, ${batchResult.cancelledCount || 0} cancelled.` 
+                    })
                 }
-                setResult({ success: true })
             }
         } catch (error) {
             console.error('Batch PDF compression error:', error)
             setResult({ success: false, error: error.message })
+            setBatchStatus('error')
         }
 
         setProcessing(false)
-        if (!currentBatchId || showProgress) {
-            setProgress(100)
-        }
     }
 
     useEffect(() => {
@@ -224,7 +245,10 @@ export function PDFToolsView() {
         const batchUpdateKey = window.electron.events.onBatchUpdate((data) => {
             setCurrentBatchId(data.batchId)
             setCurrentFileIndex(data.currentIndex + 1)
-            setProgress(data.progress * 100)
+            
+            if (data.status !== 'completed' && data.status !== 'cancelled') {
+                setProgress(data.progress * 100)
+            }
 
             if (data.currentItem) {
                 setPdfFiles(prev => prev.map(f => {
@@ -234,7 +258,7 @@ export function PDFToolsView() {
                             'processing': 'processing',
                             'done': 'done',
                             'error': 'error',
-                            'cancelled': 'pending'
+                            'cancelled': 'cancelled'
                         }
                         return { ...f, status: statusMap[data.currentItem.status] || f.status, error: data.currentItem.error || f.error }
                     }
@@ -243,12 +267,16 @@ export function PDFToolsView() {
             }
 
             if (data.status === 'completed' || data.status === 'cancelled') {
-                setPdfFiles(prev => prev.map(f => {
-                    if (f.status === 'processing') {
-                        return { ...f, status: data.status === 'completed' ? 'done' : 'pending' }
-                    }
-                    return f
-                }))
+                setBatchStatus(data.status)
+                setBatchStats({
+                    completed: data.completedCount || 0,
+                    error: data.errorCount || 0,
+                    cancelled: data.totalCount - (data.completedCount || 0) - (data.errorCount || 0),
+                    total: data.totalCount || 0
+                })
+                
+                const finalProgress = ((data.completedCount || 0) + (data.errorCount || 0) + (data.totalCount - (data.completedCount || 0) - (data.errorCount || 0))) / (data.totalCount || 1) * 100
+                setProgress(finalProgress)
             }
         })
         unsubscribers.push(() => window.electron.events.removeListener(batchUpdateKey))
@@ -261,7 +289,7 @@ export function PDFToolsView() {
                         'processing': 'processing',
                         'done': 'done',
                         'error': 'error',
-                        'cancelled': 'pending'
+                        'cancelled': 'cancelled'
                     }
                     return { ...f, status: statusMap[data.status] || f.status, error: data.error || f.error }
                 }
@@ -272,9 +300,6 @@ export function PDFToolsView() {
 
         const batchCancelledKey = window.electron.events.onBatchCancelled((data) => {
             setProcessing(false)
-            setPdfFiles(prev => prev.map(f => 
-                f.status === 'processing' ? { ...f, status: 'pending' } : f
-            ))
         })
         unsubscribers.push(() => window.electron.events.removeListener(batchCancelledKey))
 
@@ -437,12 +462,15 @@ export function PDFToolsView() {
                                     <div className={`w-8 h-8 rounded-lg flex items-center justify-center mr-3 ${
                                         pdf.status === 'done' ? 'bg-green-500/10 text-green-400' :
                                         pdf.status === 'error' ? 'bg-red-500/10 text-red-400' :
+                                        pdf.status === 'cancelled' ? 'bg-orange-500/10 text-orange-400' :
                                         'bg-pink-500/10 text-pink-500'
                                     }`}>
                                         {pdf.status === 'done' ? (
                                             <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" /></svg>
                                         ) : pdf.status === 'error' ? (
                                             <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" /></svg>
+                                        ) : pdf.status === 'cancelled' ? (
+                                            <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M18.364 18.364A9 9 0 005.636 5.636m12.728 12.728A9 9 0 015.636 5.636m12.728 12.728L5.636 5.636" /></svg>
                                         ) : (
                                             <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" /></svg>
                                         )}
@@ -451,11 +479,13 @@ export function PDFToolsView() {
                                     <span className={`text-xs ${
                                         pdf.status === 'done' ? 'text-green-400' :
                                         pdf.status === 'error' ? 'text-red-400' :
+                                        pdf.status === 'cancelled' ? 'text-orange-400' :
                                         pdf.status === 'processing' ? 'text-yellow-400' :
                                         'text-gray-500'
                                     }`}>
                                         {pdf.status === 'done' ? 'Compressed' :
                                          pdf.status === 'error' ? `Error: ${pdf.error || 'Failed'}` :
+                                         pdf.status === 'cancelled' ? 'Cancelled' :
                                          pdf.status === 'processing' ? 'Processing...' :
                                          'Ready'}
                                     </span>
@@ -467,6 +497,11 @@ export function PDFToolsView() {
                                     {pdf.status === 'done' && (
                                         <div className="text-green-400 ml-2">
                                             <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" /></svg>
+                                        </div>
+                                    )}
+                                    {pdf.status === 'cancelled' && (
+                                        <div className="text-orange-400 ml-2">
+                                            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M18.364 18.364A9 9 0 005.636 5.636m12.728 12.728A9 9 0 015.636 5.636m12.728 12.728L5.636 5.636" /></svg>
                                         </div>
                                     )}
                                     {pdf.status === 'pending' && (
@@ -508,7 +543,8 @@ export function PDFToolsView() {
                     progress={progress}
                     elapsed={progressStats.elapsed}
                     remaining={progressStats.remaining}
-                    completed={!processing && progress === 100}
+                    batchStatus={batchStatus}
+                    batchStats={batchStats}
                     onClose={handleCloseProgress}
                     onStop={handleStop}
                 />

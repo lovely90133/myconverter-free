@@ -41,7 +41,7 @@ function createBatchState(batchId, items, settings) {
 }
 
 function calculateBatchProgress(batch) {
-    const completed = batch.items.filter(i => i.status === 'done' || i.status === 'error').length
+    const completed = batch.items.filter(i => i.status === 'done' || i.status === 'error' || i.status === 'cancelled').length
     const total = batch.items.length
     if (total === 0) return 0
     return completed / total
@@ -104,15 +104,34 @@ export async function startBatch(job) {
     for (let i = 0; i < batch.items.length; i++) {
         if (batch.isCancelled) {
             log(`Batch ${batchId} cancelled, stopping at index ${i}`)
+            
+            for (let j = i; j < batch.items.length; j++) {
+                const remainingItem = batch.items[j]
+                if (remainingItem.status === 'pending') {
+                    remainingItem.status = 'cancelled'
+                    remainingItem.endTime = Date.now()
+                    emitItemUpdate(batch, remainingItem)
+                }
+            }
+            
             batch.status = 'cancelled'
             batch.endTime = Date.now()
             emitBatchUpdate(batch)
             activeBatches.delete(batchId)
+            
+            const cancelledCount = batch.items.filter(it => it.status === 'cancelled').length
+            const completedCount = batch.items.filter(it => it.status === 'done').length
+            const errorCount = batch.items.filter(it => it.status === 'error').length
+            
             return { 
                 success: true, 
                 batchId, 
                 status: 'cancelled',
-                message: 'Batch was cancelled' 
+                message: 'Batch was cancelled',
+                completedCount,
+                errorCount,
+                cancelledCount,
+                totalCount: batch.items.length
             }
         }
 
@@ -175,28 +194,33 @@ export async function startBatch(job) {
 
         } catch (error) {
             log(`Error processing item ${item.path}: ${error.message}`)
-            item.status = 'error'
-            item.error = error.message
+            if (batch.isCancelled) {
+                item.status = 'cancelled'
+            } else {
+                item.status = 'error'
+                item.error = error.message
+            }
             item.endTime = Date.now()
 
-            emitItemUpdate(batch, item, { error: error.message })
+            emitItemUpdate(batch, item, { error: item.error })
             emitBatchUpdate(batch)
         }
     }
 
-    if (!batch.isCancelled) {
-        batch.status = 'completed'
-    } else {
+    if (batch.isCancelled) {
         batch.status = 'cancelled'
+    } else {
+        batch.status = 'completed'
     }
     batch.endTime = Date.now()
 
     const finalCompletedCount = batch.items.filter(i => i.status === 'done').length
     const finalErrorCount = batch.items.filter(i => i.status === 'error').length
+    const finalCancelledCount = batch.items.filter(i => i.status === 'cancelled').length
 
     emitBatchUpdate(batch)
 
-    log(`Batch ${batchId} finished. Completed: ${finalCompletedCount}, Errors: ${finalErrorCount}`)
+    log(`Batch ${batchId} finished. Completed: ${finalCompletedCount}, Errors: ${finalErrorCount}, Cancelled: ${finalCancelledCount}`)
 
     activeBatches.delete(batchId)
 
@@ -206,6 +230,7 @@ export async function startBatch(job) {
         status: batch.status,
         completedCount: finalCompletedCount,
         errorCount: finalErrorCount,
+        cancelledCount: finalCancelledCount,
         totalCount: batch.items.length
     }
 }
