@@ -1,7 +1,10 @@
 import { BrowserWindow } from 'electron'
 import { startConversion, cancelConversion as cancelSingleConversion } from './ffmpeg'
+import { compressPdf } from './pdfUtils'
 import { log } from './logger'
 import { v4 as uuidv4 } from 'uuid'
+import path from 'path'
+import fs from 'fs'
 
 const activeBatches = new Map()
 
@@ -95,6 +98,9 @@ export async function startBatch(job) {
         ? null
         : settings.outputDir
 
+    const isPdfCompression = settings.type === 'pdf-compress' || 
+        (items.length > 0 && items[0].path.toLowerCase().endsWith('.pdf') && !settings.format)
+
     for (let i = 0; i < batch.items.length; i++) {
         if (batch.isCancelled) {
             log(`Batch ${batchId} cancelled, stopping at index ${i}`)
@@ -126,13 +132,36 @@ export async function startBatch(job) {
                 : settings.outputDir)
 
         try {
-            const result = await startConversion({
-                id: item.id,
-                filePath: item.path,
-                fileName: item.name,
-                ...settings,
-                outputDir: itemOutputDir
-            })
+            if (isPdfCompression) {
+                const baseDir = itemOutputDir
+                const targetDir = settings.outputDir === 'Same as Input'
+                    ? path.join(baseDir, 'Compressed PDFs')
+                    : baseDir
+
+                if (!fs.existsSync(targetDir)) {
+                    fs.mkdirSync(targetDir, { recursive: true })
+                }
+
+                const fileName = path.basename(item.path, '.pdf')
+                const outputPath = path.join(targetDir, `${fileName}_compressed.pdf`)
+                const quality = settings.quality || 50
+
+                const result = await compressPdf(item.path, outputPath, quality)
+
+                if (!result.success) {
+                    throw new Error(result.error || 'PDF compression failed')
+                }
+
+                item.outputPath = outputPath
+            } else {
+                const result = await startConversion({
+                    id: item.id,
+                    filePath: item.path,
+                    fileName: item.name,
+                    ...settings,
+                    outputDir: itemOutputDir
+                })
+            }
 
             if (batch.isCancelled) {
                 item.status = 'cancelled'
